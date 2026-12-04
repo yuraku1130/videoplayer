@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#191c22">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="VideoPlayer">
+  <meta name="description" content="iPhoneのローカル動画を、シンプルに。">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; media-src blob:; connect-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>VideoPlayer</title>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" href="./icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="./icon-180.png">
+  <link rel="stylesheet" href="./style.css">
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+<main id="player" class="player">
+  <header class="topbar">
+    <img class="logo" src="./icon.svg" alt="VideoPlayer" width="26" height="26">
+    <nav aria-label="メインメニュー">
+      <button id="fileMenu">ファイル</button>
+      <button id="playMenu">再生</button>
+      <button id="viewMenu">表示</button>
+    </nav>
+    <span id="fileName" class="filename">VideoPlayer</span>
+    <button id="help" class="icon" aria-label="使い方"><svg><use href="#i-help"/></svg></button>
+  </header>
+
+  <section id="stage" class="stage" aria-label="動画表示領域">
+    <video id="video" playsinline webkit-playsinline preload="metadata" disablepictureinpicture disableremoteplayback></video>
+    <div id="empty" class="empty">
+      <div class="empty-mark"><svg><use href="#i-play"/></svg></div>
+      <h1>ローカル動画を、シンプルに。</h1>
+      <p>iPhoneのファイルから動画を開く</p>
+      <button id="openEmpty" class="primary"><svg><use href="#i-open"/></svg>動画を開く</button>
+      <span class="private-note">動画はこの端末内で再生されます</span>
+    </div>
+  </section>
+
+  <footer class="panel">
+    <div id="notice" class="notice" role="status" aria-live="polite">動画を選択してください</div>
+    <div class="seek-row">
+      <input id="seek" type="range" min="0" max="1" step="0.01" value="0" aria-label="再生位置" disabled>
+      <button id="time" class="time" aria-label="現在時間と総時間。タップで残り時間に切替">0:00 / 0:00</button>
+    </div>
+    <div class="control-row">
+      <div class="transport">
+        <button id="open" class="icon" aria-label="動画を開く"><svg><use href="#i-open"/></svg></button>
+        <button id="back" class="icon" aria-label="5秒戻る" disabled><svg><use href="#i-back"/></svg></button>
+        <button id="play" class="icon play" aria-label="再生" disabled><svg><use id="playIcon" href="#i-play"/></svg></button>
+        <button id="forward" class="icon" aria-label="5秒進む" disabled><svg><use href="#i-forward"/></svg></button>
+        <button id="capture" class="icon" aria-label="現在のフレームを撮影" disabled><svg><use href="#i-camera"/></svg></button>
+        <button id="fullscreen" class="icon" aria-label="画面を拡大"><svg><use href="#i-full"/></svg></button>
+      </div>
+      <div class="adjustments">
+        <div id="volumeArea" class="adjust">
+          <button id="mute" class="icon" aria-label="ミュート"><svg><use id="volumeIcon" href="#i-volume"/></svg></button>
+          <input id="volume" type="range" min="0" max="100" step="5" value="100" aria-label="音量">
+          <span id="volumeValue" class="value">100%</span>
+        </div>
+        <div id="speedArea" class="adjust">
+          <button id="speedMenu" class="icon" aria-label="再生速度を選択"><svg><use href="#i-speed"/></svg></button>
+          <input id="speed" type="range" min="0.1" max="4" step="0.1" value="1" aria-label="再生速度">
+          <button id="speedValue" class="value" aria-label="再生速度を1倍に戻す">1×</button>
+        </div>
+      </div>
+    </div>
+  </footer>
+</main>
+<input id="file" type="file" accept="video/*,.mkv,.mov,.m4v,.mp4,.webm,.avi" hidden>
+
+<dialog id="dialog">
+  <div class="dialog-heading"><h2 id="dialogTitle"></h2><button id="closeDialog" class="icon" aria-label="閉じる"><svg><use href="#i-close"/></svg></button></div>
+  <div id="dialogBody"></div>
+</dialog>
+
+<svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="m8 4 12 8-12 8Z"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><path d="M8 4v16M16 4v16"/></symbol>
+  <symbol id="i-open" viewBox="0 0 24 24"><path d="M3 8V5h7l3 3h8v3M3 9h8l2 3h9l-3 8H3Z"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="m11 5-8 7 8 7Zm10 0-8 7 8 7Z"/></symbol>
+  <symbol id="i-forward" viewBox="0 0 24 24"><path d="m3 5 8 7-8 7Zm10 0 8 7-8 7Z"/></symbol>
+  <symbol id="i-volume" viewBox="0 0 24 24"><path d="M3 9h4l5-5v16l-5-5H3Zm13-2c4 3 4 7 0 10m3-13c6 5 6 11 0 16"/></symbol>
+  <symbol id="i-mute" viewBox="0 0 24 24"><path d="M3 9h4l5-5v16l-5-5H3Zm13-1 6 8m0-8-6 8"/></symbol>
+  <symbol id="i-speed" viewBox="0 0 24 24"><path d="M4 19a10 10 0 1 1 16 0ZM12 13l6-7M7 19h10"/></symbol>
+  <symbol id="i-full" viewBox="0 0 24 24"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"/></symbol>
+  <symbol id="i-camera" viewBox="0 0 24 24"><path d="M3 7h4l2-3h6l2 3h4v14H3Z"/><circle cx="12" cy="13" r="4"/></symbol>
+  <symbol id="i-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9 9a3 3 0 1 1 4 3c-1 0-1 1-1 2m0 3v.1"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+</svg>
+</body>
+</html>
