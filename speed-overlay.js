@@ -18,3 +18,14 @@ export function createSpeedOverlay({render, setTimer = setTimeout, clearTimer = 
   }
   return {begin,update,end,hide};
 }
+
+export function createTransientOverlay({render,setTimer=setTimeout,clearTimer=clearTimeout}){
+  let visible=false,value=null,timer=null,revision=0;
+  const draw=()=>render({visible,value});
+  function clear(){++revision;if(timer!==null)clearTimer(timer);timer=null;}
+  function begin(next){clear();value=next;visible=true;draw();}
+  function update(next){value=next;if(visible)draw();}
+  function hide(){clear();visible=false;draw();}
+  function end(){if(!visible)return;clear();const ticket=revision;timer=setTimer(()=>{if(ticket===revision){timer=null;visible=false;draw();}},900);}
+  return {begin,update,hide,end};
+}

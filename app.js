@@ -1,7 +1,9 @@
 import {clamp, time, times, wheelAccumulator, captureName} from './core.js';
 import {createFullscreenController, createLandscapeController} from './fullscreen.js';
-import {createSpeedSwipe} from './gestures.js';
-import {createSpeedOverlay, levelSpeed} from './speed-overlay.js';
+import {createMediaGestures} from './gestures.js';
+import {createSpeedOverlay, createTransientOverlay, levelSpeed} from './speed-overlay.js';
+import {createControls} from './controls.js';
+import {createVolumeControl} from './audio-volume.js';
 const $ = id => document.getElementById(id);
 const video = $('video');
 let mediaUrl = null, file = null, generation = 0, opening = null;
@@ -10,8 +12,15 @@ let captureGeneration = 0, captureAbort = null;
 let rotation = 0, flip = false, fit = 'contain';
 const downloads = new Set();
 const playbackButtons = ['play','back','forward','capture'];
-let panelTimer = null, orientationTimer = null, suppressStageClickUntil = 0;
+let orientationTimer = null, suppressStageClickUntil = 0;
 const controlPointers = new Set();
+const controls=createControls({
+  render:visible=>{
+    $('player').classList.toggle('controls-visible',visible);
+    if(!visible&&$('dialog').open&&$('dialog').dataset.menu==='true')$('dialog').close();
+  },
+  isBusy:()=>$('dialog').open&&$('dialog').dataset.menu!=='true'||seeking||controlPointers.size||swipe.tracking||hudPointer!==null
+});
 const standalone = () => navigator.standalone === true || window.matchMedia('(display-mode: standalone), (display-mode: fullscreen)').matches;
 const fullscreen = createFullscreenController({
   document, player:$('player'), video, standalone,
@@ -21,21 +30,15 @@ const fullscreen = createFullscreenController({
     $('player').classList.toggle('expanded',expanded);
     $('fullscreen').setAttribute('aria-label',expanded ? '全画面を解除' : '全画面');
     $('fullscreen').setAttribute('aria-pressed',String(expanded));
-    clearTimeout(panelTimer);
-    if (entering || !expanded) $('player').classList.remove('controls-visible');
+    controls.enable(expanded||!!file&&video.videoWidth>0);
+    if (entering) controls.hide();
+    else if(!expanded) controls.show();
     if (expanded && $('dialog').open) showControls();
   },
   onFallback: () => message('画面内で全画面表示中。Safariのバーを隠し、右スワイプ操作を使うにはホーム画面から起動してください。')
 });
 function showControls() {
-  if (!expanded) return;
-  $('player').classList.add('controls-visible');
-  clearTimeout(panelTimer);
-  panelTimer = setTimeout(() => {
-    if (!expanded) return;
-    if ($('dialog').open || seeking || controlPointers.size || swipe.active) { showControls(); return; }
-    $('player').classList.remove('controls-visible');
-  },2000);
+  controls.show();
 }
 function landscape() {
   const type = window.screen.orientation?.type;
@@ -64,59 +67,101 @@ const speedOverlay = createSpeedOverlay({render:({visible,rate,level}) => {
   $('speedHudInput').setAttribute('aria-valuetext',`${Number(rate.toFixed(2))}倍`);
 }});
 function hideControlsForSpeed() {
-  clearTimeout(panelTimer);
-  $('player').classList.remove('controls-visible');
+  controls.hide();
 }
-const swipe = createSpeedSwipe({
+const volumeOverlay=createTransientOverlay({render:({visible,value})=>{
+  $('volumeHud').hidden=!visible;
+  if(value===null)return;
+  const available=audio.state.available;
+  $('volumeHudValue').textContent=available?`${Math.round(value)}%`:'本体音量';
+  $('volumeHud').classList.toggle('is-low',value<18);
+  $('volumeHudFill').style.transform=`scaleY(${available?clamp(value,0,100)/100:0})`;
+  $('volumeHudInput').value=value;
+  $('volumeHudInput').disabled=!available;
+  $('volumeHudInput').setAttribute('aria-valuetext',`${Math.round(value)}パーセント`);
+}});
+const seekOverlay=createTransientOverlay({render:({visible,value})=>{
+  $('seekHud').hidden=!visible;
+  if(value===null)return;
+  $('seekHudTime').textContent=time(value.target);
+  $('seekHudDelta').textContent=`${value.delta>=0?'+':'−'}${Math.abs(value.delta).toFixed(1)}秒`;
+}});
+function hideOverlays(){speedOverlay.hide();volumeOverlay.hide();seekOverlay.hide();}
+const swipe = createMediaGestures({
   getRate:() => video.playbackRate,
   setRate:setSpeed,
-  onActive:() => { hideControlsForSpeed(); speedOverlay.begin(video.playbackRate); },
-  onEnd:() => speedOverlay.end()
+  getVolume:()=>audio.state.muted?0:audio.state.value,
+  setVolume,
+  getPosition:()=>video.currentTime,
+  getDuration:()=>video.duration,
+  onStart:kind=>{
+    hideControlsForSpeed();hideOverlays();
+    if(kind==='speed')speedOverlay.begin(video.playbackRate);
+    else if(kind==='volume'){audio.prepare({retry:true});volumeOverlay.begin(audio.state.muted?0:audio.state.value);}
+    else seekOverlay.begin({target:video.currentTime,delta:0});
+  },
+  onSeekPreview:value=>seekOverlay.update(value),
+  onSeekCommit:seekTo,
+  onEnd:(kind,{cancelled})=>{
+    if(cancelled){hideOverlays();return;}
+    ({speed:speedOverlay,volume:volumeOverlay,seek:seekOverlay})[kind].end();
+  }
 });
 function cancelSwipe() {
   if (swipe.cancel()) suppressStageClickUntil = performance.now() + 700;
-  speedOverlay.hide();
+  hideOverlays();
 }
 function finishSwipe(event) {
   if (swipe.finish(event.pointerId)) suppressStageClickUntil = performance.now() + 700;
+  audio.resume();
 }
 $('stage').addEventListener('pointerdown',event => {
-  if (event.target.closest('#speedHud')) return;
+  if (event.target.closest('#speedHud,#volumeHud,#seekHud')) return;
   if (!event.isPrimary) { cancelSwipe(); return; }
+  suppressStageClickUntil=0;
   const rect = $('stage').getBoundingClientRect();
-  if (swipe.start({id:event.pointerId,x:event.clientX,y:event.clientY,left:rect.left,width:rect.width,pointerType:event.pointerType,primary:event.isPrimary},!!file && !$('play').disabled)) {
+  if (swipe.start({id:event.pointerId,x:event.clientX,y:event.clientY,left:rect.left,width:rect.width,height:rect.height,pointerType:event.pointerType,primary:event.isPrimary},!!file && !$('play').disabled)) {
+    if(event.clientX<rect.left+rect.width/2)audio.prepare();
     $('stage').setPointerCapture(event.pointerId);
   }
 });
 $('stage').addEventListener('pointermove',event => {
-  if (event.target.closest('#speedHud')) return;
-  if (event.pointerType === 'mouse') showControls();
+  if (event.target.closest('#speedHud,#volumeHud,#seekHud')) return;
   if (swipe.move({id:event.pointerId,x:event.clientX,y:event.clientY})) { event.preventDefault(); event.stopPropagation(); }
 },{passive:false});
 $('stage').addEventListener('pointerup',finishSwipe);
 $('stage').addEventListener('pointercancel',cancelSwipe);
 $('stage').addEventListener('lostpointercapture',() => { if (swipe.tracking) cancelSwipe(); });
 let hudPointer = null;
+let activeHud=null;
 $('speedHud').addEventListener('pointerdown',event => {
   event.stopPropagation(); hudPointer = event.pointerId;
+  activeHud=speedOverlay;
   hideControlsForSpeed(); speedOverlay.begin(video.playbackRate);
 });
+$('volumeHud').addEventListener('pointerdown',event=>{
+  event.stopPropagation();hudPointer=event.pointerId;activeHud=volumeOverlay;
+  hideControlsForSpeed();audio.prepare({retry:true});volumeOverlay.begin(audio.state.value);
+});
 $('speedHudInput').addEventListener('input',event => setSpeed(levelSpeed(Number(event.target.value) / 1000)));
+$('volumeHudInput').addEventListener('input',event=>setVolume(Number(event.target.value)));
 window.addEventListener('pointerup',event => {
-  if (hudPointer === event.pointerId) { hudPointer = null; speedOverlay.end(); }
+  if (hudPointer === event.pointerId) { hudPointer = null; activeHud?.end(); activeHud=null; audio.resume(); }
 });
 window.addEventListener('pointercancel',event => {
-  if (hudPointer === event.pointerId) { hudPointer = null; speedOverlay.hide(); }
+  if (hudPointer === event.pointerId) { hudPointer = null; activeHud?.hide();activeHud=null; }
 });
 $('speedHudInput').addEventListener('keydown',event => { event.stopPropagation(); speedOverlay.begin(video.playbackRate); });
 $('speedHudInput').addEventListener('keyup',() => speedOverlay.end());
+$('volumeHudInput').addEventListener('keydown',event=>{event.stopPropagation();volumeOverlay.begin(audio.state.value);});
+$('volumeHudInput').addEventListener('keyup',()=>volumeOverlay.end());
 document.addEventListener('pointerdown',event => {
   if (!event.isPrimary && event.pointerType === 'touch') cancelSwipe();
-  if (event.target.closest('.panel,.topbar')) { controlPointers.add(event.pointerId); showControls(); }
+  if (event.target.closest('.panel,.topbar')||event.target.closest('#dialog')&&$('dialog').dataset.menu==='true') { controlPointers.add(event.pointerId); showControls(); }
 });
 window.addEventListener('pointerup',event => { if (controlPointers.delete(event.pointerId)) showControls(); });
 window.addEventListener('pointercancel',event => { controlPointers.delete(event.pointerId); });
-window.addEventListener('blur',() => { cancelSwipe(); hudPointer = null; controlPointers.clear(); });
+window.addEventListener('blur',() => { cancelSwipe(); hudPointer = null;activeHud=null; controlPointers.clear(); });
 document.addEventListener('keydown',showControls);
 function message(text, error = false) { $('notice').textContent = text; $('notice').classList.toggle('error', error); }
 function syncTime() {
@@ -145,26 +190,20 @@ function syncVolume() {
   $('volumeIcon').setAttribute('href', video.muted ? '#i-mute' : '#i-volume');
   $('mute').setAttribute('aria-label', video.muted ? 'ミュート解除' : 'ミュート');
   $('mute').setAttribute('aria-pressed', String(video.muted));
-  if (volumeWritable) {
-    $('volume').value = video.muted ? 0 : video.volume * 100;
-    $('volumeValue').textContent = video.muted ? '0%' : `${Math.round(video.volume * 100)}%`;
-  } else $('volumeValue').textContent = video.muted ? '消音' : '本体音量';
+  const state=audio.state,value=state.muted?0:state.value;
+  $('volume').disabled=!state.available;
+  $('volumeArea').classList.toggle('system-volume',!state.available);
+  $('volume').value=value;
+  $('volumeValue').textContent=state.available?`${Math.round(value)}%`:'本体音量';
+  volumeOverlay.update(value);
 }
-// Test the actual setter; an iPhone-like user agent alone is not a capability test.
-const oldVolume = video.volume;
-video.volume = .37;
-const volumeWritable = Math.abs(video.volume - .37) < .01;
-video.volume = oldVolume;
-$('volume').disabled = !volumeWritable;
-$('volumeArea').classList.toggle('system-volume', !volumeWritable);
-if (!volumeWritable) $('volume').title = '音量はiPhone本体のボタンで調整してください';
+const audio=createVolumeControl({video,AudioContextClass:window.AudioContext||window.webkitAudioContext,preferGain:/iPhone|iPad|iPod/.test(navigator.userAgent)||navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1,onChange:syncVolume,onError:()=>message('動画内の音量を変更できません。iPhone本体の音量ボタンを使ってください。',true)});
 syncVolume();
 function setVolume(value) {
-  if (!volumeWritable) { message('音量はiPhone本体のボタンで調整してください。'); return; }
-  video.volume = clamp(value, 0, 100) / 100;
-  video.muted = false;
+  audio.set(value);
   syncVolume();
 }
+$('volume').addEventListener('pointerdown',()=>audio.prepare({retry:true}));
 function disableSubtitles() { for (const track of video.textTracks) track.mode = 'disabled'; }
 video.textTracks.addEventListener('addtrack', disableSubtitles);
 video.textTracks.addEventListener('change', () => {
@@ -173,6 +212,7 @@ video.textTracks.addEventListener('change', () => {
 async function play() {
   if (!$('play').disabled) {
     const epoch = generation;
+    audio.resume();
     try {
       await video.play();
       if (epoch === generation) message('再生中');
@@ -200,6 +240,7 @@ function releaseMedia({keepFullscreen = false} = {}) {
   generation++;
   cancelSwipe();
   hudPointer = null;
+  activeHud=null;
   clearTimeout(orientationTimer);
   controlPointers.clear();
   if (!keepFullscreen) fullscreen.exit();
@@ -220,6 +261,8 @@ function releaseMedia({keepFullscreen = false} = {}) {
   $('seek').value = 0; $('seek').max = 1; $('seek').disabled = true;
   playbackButtons.forEach(id => $(id).disabled = true);
   $('stage').classList.remove('loaded');
+  $('player').classList.remove('media-ready');
+  controls.enable(expanded);
   $('empty').hidden = false;
   $('fileName').textContent = 'VideoPlayer';
   syncPlay(); syncTime();
@@ -241,6 +284,7 @@ function openFile(selected) {
     disableSubtitles();
     if (!video.videoWidth || !Number.isFinite(video.duration)) { fail('映像を読み込めません。対応する動画を開いてください。'); return; }
     $('stage').classList.add('loaded'); $('empty').hidden = true;
+    $('player').classList.add('media-ready');controls.enable(true);showControls();
     $('seek').max = video.duration; $('seek').disabled = false;
     playbackButtons.forEach(id => $(id).disabled = false);
     syncTime(); applyView();
@@ -269,8 +313,9 @@ $('stage').addEventListener('click', e => {
   if (e.detail !== 0 && performance.now() < suppressStageClickUntil) {
     suppressStageClickUntil = 0; e.preventDefault(); e.stopPropagation(); return;
   }
-  if (expanded) showControls();
-  else togglePlay();
+  hideOverlays();
+  audio.resume();
+  controls.toggle();
 });
 ['timeupdate','durationchange'].forEach(type => video.addEventListener(type, syncTime));
 video.addEventListener('seeked', () => {
@@ -300,7 +345,7 @@ function wheelArea(id, action) {
   const steps = wheelAccumulator();
   $(id).addEventListener('wheel', e => { e.preventDefault(); e.stopPropagation(); showControls(); const n = steps(e); if (n) action(n); }, {passive:false});
 }
-wheelArea('volumeArea', n => setVolume(video.volume * 100 + n * 5));
+wheelArea('volumeArea', n => setVolume(audio.state.value + n * 5));
 wheelArea('speedArea', n => setSpeed(Math.round((video.playbackRate + n * .1) * 10) / 10));
 wheelArea('seek', n => seekRelative(n * 5));
 function toggleFullscreen() { return fullscreen.toggle(); }
@@ -310,6 +355,7 @@ function dialog(title, build) {
   $('dialogTitle').textContent = title;
   $('dialogBody').replaceChildren();
   build($('dialogBody'));
+  $('dialog').dataset.menu=$('dialogBody').querySelector('.menu-option')?'true':'false';
   if (!$('dialog').open) $('dialog').showModal();
   showControls();
 }
@@ -319,7 +365,7 @@ function option(parent, text, action, disabled = false, active = false) {
   button.classList.toggle('active',active); button.addEventListener('click', () => { closeDialog(); action(); }); parent.append(button);
 }
 $('closeDialog').addEventListener('click', closeDialog);
-$('dialog').addEventListener('click', e => { if (e.target === $('dialog')) { const r = e.target.getBoundingClientRect(); if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) closeDialog(); } });
+$('dialog').addEventListener('click', e => { if (e.target === $('dialog')) { const r = e.target.getBoundingClientRect(); if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) {closeDialog();controls.hide();} } });
 $('fileMenu').addEventListener('click', () => dialog('ファイル', body => {
   option(body,'動画を開く',pickFile);
   option(body,'動画の情報',showInfo,!video.videoWidth);
@@ -353,14 +399,15 @@ function showInfo() { dialog('動画の情報', body => {
   body.append(dl);
 }); }
 $('help').addEventListener('click', () => dialog('VideoPlayer', body => {
-  paragraph(body,'iPhoneのローカル動画プレーヤー・検証版 0.0.3');
+  paragraph(body,'iPhoneのローカル動画プレーヤー・検証版 0.0.4');
   paragraph(body,'「動画を開く」からファイルを選び、再生ボタンをタップします。音量と速度は下部で隣り合って操作できます。時刻をタップすると残り時間に切り替わります。');
   paragraph(body,'Safariの共有メニューから「ホーム画面に追加」するとアプリとして起動できます。初回はオンラインで開いてください。');
-  paragraph(body,'動画を開いて横向きにすると自動で全画面になります。縦向きへ戻すと解除します。全画面では映像をタップすると固定の操作列が2秒間現れます。映像の右半分を上へスワイプすると速度が上がり、下へスワイプすると下がります。');
+  paragraph(body,'動画を開いて横向きにすると自動で全画面になります。縦向きへ戻すと解除します。映像をタップすると操作列を表示／即座に非表示に切り替え、操作がなければ2秒で隠します。再生／停止は操作列のボタンを使います。');
+  paragraph(body,'映像の左半分を上下にスワイプすると動画内音量、右半分では速度を調整します。左右へのスワイプは距離に応じたシークです。移動先と秒数が表示され、指を離すと移動します。途中で指の方向を変えても別の操作には切り替わりません。');
   paragraph(body,'速度調整では右側に縦スライダーと倍率だけが重なって表示され、メニューや操作列は開きません。速度アイコンからも表示でき、縦スライダーを直接ドラッグできます。指を離すと約1秒で消えます。');
   paragraph(body,'ホーム画面から起動すると全画面でも独自のスワイプ操作を使えます。Safari標準の動画全画面ではiOSの操作が優先されます。');
   paragraph(body,'動画はアップロードせず、端末内で再生します。次回起動時はファイルを選び直してください。再生位置・設定の保存はまだありません。');
-  paragraph(body,'再生形式・HDR表示・GPU処理はSafariに依存します。アプリから音量を変更できない端末では本体ボタンを使ってください。字幕の無効化は実機確認が必要です。');
+  paragraph(body,'音量は動画内の調整です。iPhone本体の音量は変更しません。必要な端末ではWeb Audioを使い、未対応時は本体ボタンを案内します。再生形式・HDR表示・GPU処理はSafariに依存し、字幕の無効化も実機確認が必要です。');
   paragraph(body,`オフライン起動：${$('player').dataset.offline || '準備中'}。撮影は回転・反転前の元フレームをPNGで保存します。保存先や同名処理はiOSが決定します。`);
 }));
 async function capture() {
@@ -405,12 +452,12 @@ $('capture').addEventListener('click', capture);
 document.addEventListener('keydown', e => {
   if ($('dialog').open || e.target.matches('input,select,textarea,[contenteditable]')) return;
   if (e.ctrlKey || e.metaKey || e.altKey) return;
-  const actions = {' ':togglePlay,ArrowLeft:() => seekRelative(-5),ArrowRight:() => seekRelative(5),ArrowUp:() => setVolume(video.volume*100+5),ArrowDown:() => setVolume(video.volume*100-5),m:() => {video.muted=!video.muted;syncVolume();},f:toggleFullscreen,Home:() => seekTo(0),End:() => seekTo(video.duration),Escape:() => {if(expanded) toggleFullscreen();}};
+  const actions = {' ':togglePlay,ArrowLeft:() => seekRelative(-5),ArrowRight:() => seekRelative(5),ArrowUp:() => setVolume(audio.state.value+5),ArrowDown:() => setVolume(audio.state.value-5),m:() => {video.muted=!video.muted;syncVolume();},f:toggleFullscreen,Home:() => seekTo(0),End:() => seekTo(video.duration),Escape:() => {if(expanded) toggleFullscreen();}};
   if (actions[e.key]) { e.preventDefault(); actions[e.key](); }
 });
 document.addEventListener('dragover', e => e.preventDefault());
 document.addEventListener('drop', e => { e.preventDefault(); if (e.dataTransfer.files.length === 1) openFile(e.dataTransfer.files[0]); else message('一度に開ける動画は1本です。',true); });
-window.addEventListener('pagehide', () => { cancelSwipe(); hudPointer = null; clearTimeout(panelTimer); clearTimeout(orientationTimer); controlPointers.clear(); video.pause(); for (const url of downloads) URL.revokeObjectURL(url); downloads.clear(); });
+window.addEventListener('pagehide', event => { cancelSwipe(); hudPointer = null;activeHud=null;controls.dispose(); clearTimeout(orientationTimer); controlPointers.clear(); video.pause();if(event.persisted)audio.suspend();else audio.dispose(); for (const url of downloads) URL.revokeObjectURL(url); downloads.clear(); });
 if ('serviceWorker' in navigator && window.isSecureContext) {
   navigator.serviceWorker.register('./sw.js').then(async registration => {
     await navigator.serviceWorker.ready;

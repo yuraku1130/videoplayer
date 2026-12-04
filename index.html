@@ -46,6 +46,18 @@
         <input id="speedHudInput" class="speed-hud-input" type="range" min="0" max="1000" step="1" value="500" aria-label="再生速度" aria-valuetext="1倍">
       </div>
     </div>
+    <div id="volumeHud" class="speed-hud volume-hud" role="group" aria-label="動画内の音量" hidden>
+      <output id="volumeHudValue" for="volumeHudInput">100%</output>
+      <div class="speed-hud-track">
+        <div id="volumeHudFill" class="speed-hud-fill"></div>
+        <svg aria-hidden="true"><use href="#i-volume"/></svg>
+        <input id="volumeHudInput" class="speed-hud-input" type="range" min="0" max="100" step="1" value="100" aria-label="動画内の音量" aria-valuetext="100パーセント">
+      </div>
+    </div>
+    <div id="seekHud" class="seek-hud" hidden>
+      <output id="seekHudTime">0:00</output>
+      <span id="seekHudDelta">+0.0秒</span>
+    </div>
   </section>
 
   <footer class="panel">
