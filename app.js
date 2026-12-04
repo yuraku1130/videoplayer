@@ -4,8 +4,14 @@ import {createMediaGestures} from './gestures.js';
 import {createSpeedOverlay, createTransientOverlay, levelSpeed} from './speed-overlay.js';
 import {createControls} from './controls.js';
 import {createVolumeControl} from './audio-volume.js';
+import {createResumeStore,createResumeSession} from './resume.js';
+import {createRateScheduler} from './rate-control.js';
 const $ = id => document.getElementById(id);
-const video = $('video');
+let video = $('video');
+const apple=/iPhone|iPad|iPod/.test(navigator.userAgent)||navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1;
+let resumeSession=null,lastPositionSave=0,videoEvents=new AbortController();
+const resumeStore=createResumeStore({onError:()=>message('再生位置を端末内に保存できません。ブラウザーの保存設定や空き容量を確認してください。',true)});
+const rates=createRateScheduler({apply:applySpeed,preview:renderSpeed});
 let mediaUrl = null, file = null, generation = 0, opening = null;
 let seeking = false, beforeSeekPlaying = false, remaining = false, expanded = false, captureBusy = false;
 let captureGeneration = 0, captureAbort = null;
@@ -103,7 +109,8 @@ const swipe = createMediaGestures({
   onSeekPreview:value=>seekOverlay.update(value),
   onSeekCommit:seekTo,
   onEnd:(kind,{cancelled})=>{
-    if(cancelled){hideOverlays();return;}
+    if(cancelled){if(kind==='speed'){rates.cancel();syncSpeed();}hideOverlays();return;}
+    if(kind==='speed')rates.flush();
     ({speed:speedOverlay,volume:volumeOverlay,seek:seekOverlay})[kind].end();
   }
 });
@@ -121,7 +128,6 @@ $('stage').addEventListener('pointerdown',event => {
   suppressStageClickUntil=0;
   const rect = $('stage').getBoundingClientRect();
   if (swipe.start({id:event.pointerId,x:event.clientX,y:event.clientY,left:rect.left,width:rect.width,height:rect.height,pointerType:event.pointerType,primary:event.isPrimary},!!file && !$('play').disabled)) {
-    if(event.clientX<rect.left+rect.width/2)audio.prepare();
     $('stage').setPointerCapture(event.pointerId);
   }
 });
@@ -146,13 +152,13 @@ $('volumeHud').addEventListener('pointerdown',event=>{
 $('speedHudInput').addEventListener('input',event => setSpeed(levelSpeed(Number(event.target.value) / 1000)));
 $('volumeHudInput').addEventListener('input',event=>setVolume(Number(event.target.value)));
 window.addEventListener('pointerup',event => {
-  if (hudPointer === event.pointerId) { hudPointer = null; activeHud?.end(); activeHud=null; audio.resume(); }
+  if (hudPointer === event.pointerId) { hudPointer = null; if(activeHud===speedOverlay)rates.flush();activeHud?.end(); activeHud=null; audio.resume(); }
 });
 window.addEventListener('pointercancel',event => {
-  if (hudPointer === event.pointerId) { hudPointer = null; activeHud?.hide();activeHud=null; }
+  if (hudPointer === event.pointerId) { hudPointer = null; if(activeHud===speedOverlay){rates.cancel();syncSpeed();}activeHud?.hide();activeHud=null; }
 });
 $('speedHudInput').addEventListener('keydown',event => { event.stopPropagation(); speedOverlay.begin(video.playbackRate); });
-$('speedHudInput').addEventListener('keyup',() => speedOverlay.end());
+$('speedHudInput').addEventListener('keyup',() => {rates.flush();speedOverlay.end();});
 $('volumeHudInput').addEventListener('keydown',event=>{event.stopPropagation();volumeOverlay.begin(audio.state.value);});
 $('volumeHudInput').addEventListener('keyup',()=>volumeOverlay.end());
 document.addEventListener('pointerdown',event => {
@@ -176,13 +182,28 @@ function syncPlay() {
   $('play').setAttribute('aria-label', video.paused ? '再生' : '一時停止');
 }
 function syncSpeed() {
-  $('speed').value = Math.min(video.playbackRate, 4);
-  $('speedValue').textContent = `${Number(video.playbackRate.toFixed(2))}×`;
-  speedOverlay.update(video.playbackRate);
+  renderSpeed(rates.pending??video.playbackRate);
 }
-function setSpeed(value) {
+function renderSpeed(value){
+  $('speed').value=Math.min(value,4);$('speedValue').textContent=`${Number(value.toFixed(2))}×`;speedOverlay.update(value);
+}
+function setSpeed(value){rates.set(value);}
+function applySpeed(value){
+  const target=clamp(value,.1,10);
+  if(apple&&target!==1){
+    const routed=audio.setGainEnabled(false);
+    if(routed&&file){
+      const current=file,position=video.currentTime,paused=video.paused;
+      openFile(current,{position,rate:target,paused,resetAudio:true,preserveView:true});
+      return;
+    }
+  }else audio.setGainEnabled(true);
+  applyNativeRate(target);
+}
+function applyNativeRate(value){
   try {
-    video.playbackRate = clamp(value, .1, 10);
+    if(video.playbackRate!==value)video.playbackRate=value;
+    if('preservesPitch' in video)video.preservesPitch=true;
     syncSpeed();
   } catch { syncSpeed(); message('この端末では指定した再生速度を使えません。', true); }
 }
@@ -197,7 +218,8 @@ function syncVolume() {
   $('volumeValue').textContent=state.available?`${Math.round(value)}%`:'本体音量';
   volumeOverlay.update(value);
 }
-const audio=createVolumeControl({video,AudioContextClass:window.AudioContext||window.webkitAudioContext,preferGain:/iPhone|iPad|iPod/.test(navigator.userAgent)||navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1,onChange:syncVolume,onError:()=>message('動画内の音量を変更できません。iPhone本体の音量ボタンを使ってください。',true)});
+function makeAudio(){return createVolumeControl({video,AudioContextClass:window.AudioContext||window.webkitAudioContext,preferGain:apple,allowGain:!apple||video.playbackRate===1,onChange:syncVolume,onError:()=>message('音量はiPhone本体の音量ボタンで調整してください。倍速時は音切れ対策のため標準の音声出力を使います。',true)});}
+let audio=makeAudio();
 syncVolume();
 function setVolume(value) {
   audio.set(value);
@@ -205,10 +227,34 @@ function setVolume(value) {
 }
 $('volume').addEventListener('pointerdown',()=>audio.prepare({retry:true}));
 function disableSubtitles() { for (const track of video.textTracks) track.mode = 'disabled'; }
-video.textTracks.addEventListener('addtrack', disableSubtitles);
-video.textTracks.addEventListener('change', () => {
-  if ([...video.textTracks].some(t => t.mode !== 'disabled')) disableSubtitles();
-});
+function bindVideoEvents(){
+  const signal=videoEvents.signal;
+  video.textTracks.addEventListener('addtrack',disableSubtitles,{signal});
+  video.textTracks.addEventListener('change',()=>{if([...video.textTracks].some(t=>t.mode!=='disabled'))disableSubtitles();},{signal});
+  video.addEventListener('timeupdate',()=>{syncTime();if(performance.now()-lastPositionSave>=2000)checkpoint();},{signal});
+  video.addEventListener('durationchange',syncTime,{signal});
+  video.addEventListener('seeked',()=>{checkpoint();if(file&&!$('play').disabled)message(video.paused?'一時停止中':'再生中');},{signal});
+  for(const type of ['play','pause','ended'])video.addEventListener(type,()=>{
+    syncPlay();if(type!=='play')checkpoint();
+    if(file&&!$('play').disabled)message(video.ended?'再生が終了しました':video.paused?'一時停止中':'再生中');
+  },{signal});
+  video.addEventListener('ratechange',syncSpeed,{signal});
+  video.addEventListener('loadeddata',disableSubtitles,{signal});
+}
+bindVideoEvents();
+function checkpoint(){
+  if(!resumeSession||video.seeking)return;
+  lastPositionSave=performance.now();
+  resumeSession.save({position:video.currentTime,duration:video.duration,completed:video.ended}).catch(()=>message('再生位置を保存できませんでした。',true));
+}
+function replaceVideoForAudio(rate){
+  const old=video,next=old.cloneNode(false),muted=old.muted;
+  videoEvents.abort();videoEvents=new AbortController();audio.dispose();
+  next.removeAttribute('src');next.muted=muted;next.volume=old.volume;
+  try{next.playbackRate=rate;}catch{next.playbackRate=1;}
+  old.replaceWith(next);video=next;fullscreen.replaceVideo(next);
+  audio=makeAudio();bindVideoEvents();syncVolume();
+}
 async function play() {
   if (!$('play').disabled) {
     const epoch = generation;
@@ -237,6 +283,7 @@ function applyView() {
 }
 new ResizeObserver(applyView).observe($('stage'));
 function releaseMedia({keepFullscreen = false} = {}) {
+  checkpoint();resumeSession?.close();resumeSession=null;rates.cancel();
   generation++;
   cancelSwipe();
   hudPointer = null;
@@ -267,22 +314,34 @@ function releaseMedia({keepFullscreen = false} = {}) {
   $('fileName').textContent = 'VideoPlayer';
   syncPlay(); syncTime();
 }
-function openFile(selected) {
+function openFile(selected,options={}) {
   if (!selected) return;
   releaseMedia({keepFullscreen:true});
-  resetView();
+  if(options.resetAudio)replaceVideoForAudio(options.rate??1);
+  if(!options.preserveView)resetView();
   file = selected;
   const epoch = generation;
   const controller = new AbortController();
   opening = controller;
+  const session=createResumeSession({file:selected,store:resumeStore,signal:controller.signal,onError:()=>message('この動画の再生位置を保存・復元できません。',true)});
+  resumeSession=session;
   const on = (name, fn) => video.addEventListener(name, () => { if (epoch === generation) fn(); }, {signal:controller.signal});
   mediaUrl = URL.createObjectURL(selected);
   message('動画を読み込んでいます…');
   $('fileName').textContent = selected.name;
-  setSpeed(1);
-  on('loadedmetadata', () => {
+  applySpeed(options.rate??1);
+  on('loadedmetadata', async () => {
     disableSubtitles();
     if (!video.videoWidth || !Number.isFinite(video.duration)) { fail('映像を読み込めません。対応する動画を開いてください。'); return; }
+    // load() resets playbackRate to defaultPlaybackRate; restore the requested
+    // rate after loading, including a fresh element used for native iOS audio.
+    applySpeed(options.rate??1);
+    let saved;
+    try{saved=await session.restore(video.duration);}catch{return;}
+    if(epoch!==generation||controller.signal.aborted)return;
+    const position=Number.isFinite(options.position)?clamp(options.position,0,Math.max(0,video.duration-.05)):saved??0;
+    try{if(position>0)video.currentTime=position;}catch{message('保存した位置へ移動できませんでした。',true);}
+    session.activate();
     $('stage').classList.add('loaded'); $('empty').hidden = true;
     $('player').classList.add('media-ready');controls.enable(true);showControls();
     $('seek').max = video.duration; $('seek').disabled = false;
@@ -290,7 +349,7 @@ function openFile(selected) {
     syncTime(); applyView();
     message('再生ボタンをタップして開始してください。');
     updateLandscape(landscape(),{force:true});
-    play();
+    if(!options.paused)play();else message(position>0?'前回位置から一時停止中':'一時停止中');
   });
   on('error', () => fail('この動画は再生できません。MP4（H.264/AAC）など別の動画を開いてください。'));
   video.src = mediaUrl;
@@ -306,6 +365,7 @@ $('forward').addEventListener('click', () => seekRelative(5));
 $('mute').addEventListener('click', () => { video.muted = !video.muted; syncVolume(); });
 $('volume').addEventListener('input', e => setVolume(e.target.value));
 $('speed').addEventListener('input', e => setSpeed(e.target.value));
+$('speed').addEventListener('change',()=>rates.flush());
 $('speedValue').addEventListener('click', () => setSpeed(1));
 $('time').addEventListener('click', () => { remaining = !remaining; syncTime(); });
 $('stage').addEventListener('click', e => {
@@ -317,17 +377,6 @@ $('stage').addEventListener('click', e => {
   audio.resume();
   controls.toggle();
 });
-['timeupdate','durationchange'].forEach(type => video.addEventListener(type, syncTime));
-video.addEventListener('seeked', () => {
-  if (file && !$('play').disabled) message(video.paused ? '一時停止中' : '再生中');
-});
-['play','pause','ended'].forEach(type => video.addEventListener(type, () => {
-  syncPlay();
-  if (file && !$('play').disabled) message(video.ended ? '再生が終了しました' : video.paused ? '一時停止中' : '再生中');
-}));
-video.addEventListener('ratechange', syncSpeed);
-video.addEventListener('volumechange', syncVolume);
-video.addEventListener('loadeddata', disableSubtitles);
 function beginSeek() { if ($('seek').disabled || seeking) return; seeking = true; beforeSeekPlaying = !video.paused; video.pause(); }
 function finishSeek() {
   if (!seeking) return;
@@ -399,15 +448,15 @@ function showInfo() { dialog('動画の情報', body => {
   body.append(dl);
 }); }
 $('help').addEventListener('click', () => dialog('VideoPlayer', body => {
-  paragraph(body,'iPhoneのローカル動画プレーヤー・検証版 0.0.4');
+  paragraph(body,'iPhoneのローカル動画プレーヤー・検証版 0.0.5');
   paragraph(body,'「動画を開く」からファイルを選び、再生ボタンをタップします。音量と速度は下部で隣り合って操作できます。時刻をタップすると残り時間に切り替わります。');
   paragraph(body,'Safariの共有メニューから「ホーム画面に追加」するとアプリとして起動できます。初回はオンラインで開いてください。');
   paragraph(body,'動画を開いて横向きにすると自動で全画面になります。縦向きへ戻すと解除します。映像をタップすると操作列を表示／即座に非表示に切り替え、操作がなければ2秒で隠します。再生／停止は操作列のボタンを使います。');
   paragraph(body,'映像の左半分を上下にスワイプすると動画内音量、右半分では速度を調整します。左右へのスワイプは距離に応じたシークです。移動先と秒数が表示され、指を離すと移動します。途中で指の方向を変えても別の操作には切り替わりません。');
   paragraph(body,'速度調整では右側に縦スライダーと倍率だけが重なって表示され、メニューや操作列は開きません。速度アイコンからも表示でき、縦スライダーを直接ドラッグできます。指を離すと約1秒で消えます。');
   paragraph(body,'ホーム画面から起動すると全画面でも独自のスワイプ操作を使えます。Safari標準の動画全画面ではiOSの操作が優先されます。');
-  paragraph(body,'動画はアップロードせず、端末内で再生します。次回起動時はファイルを選び直してください。再生位置・設定の保存はまだありません。');
-  paragraph(body,'音量は動画内の調整です。iPhone本体の音量は変更しません。必要な端末ではWeb Audioを使い、未対応時は本体ボタンを案内します。再生形式・HDR表示・GPU処理はSafariに依存し、字幕の無効化も実機確認が必要です。');
+  paragraph(body,'動画はアップロードせず、端末内で再生します。次回起動時はファイルを選び直してください。同じ動画は前回位置から再開します。位置は再生中約2秒ごとと一時停止・切替・閉じる時にこの端末へ保存します。最後まで再生した動画は次回先頭からです。設定の保存はまだありません。');
+  paragraph(body,'iPhoneの倍速時は音切れを避けるため標準の音声出力を使います。音量は本体ボタンで調整してください。1倍では左スワイプの動画内音量を使えます。音量処理を使用済みの状態から倍速に変える最初の1回は、同じ位置・再生状態で動画を読み直すことがあります。');
   paragraph(body,`オフライン起動：${$('player').dataset.offline || '準備中'}。撮影は回転・反転前の元フレームをPNGで保存します。保存先や同名処理はiOSが決定します。`);
 }));
 async function capture() {
@@ -457,7 +506,9 @@ document.addEventListener('keydown', e => {
 });
 document.addEventListener('dragover', e => e.preventDefault());
 document.addEventListener('drop', e => { e.preventDefault(); if (e.dataTransfer.files.length === 1) openFile(e.dataTransfer.files[0]); else message('一度に開ける動画は1本です。',true); });
-window.addEventListener('pagehide', event => { cancelSwipe(); hudPointer = null;activeHud=null;controls.dispose(); clearTimeout(orientationTimer); controlPointers.clear(); video.pause();if(event.persisted)audio.suspend();else audio.dispose(); for (const url of downloads) URL.revokeObjectURL(url); downloads.clear(); });
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')checkpoint();});
+window.addEventListener('pageshow',()=>{syncSpeed();syncPlay();controls.enable(expanded||!!file&&video.videoWidth>0);});
+window.addEventListener('pagehide', event => { checkpoint();rates.cancel();cancelSwipe(); hudPointer = null;activeHud=null;controls.dispose(); clearTimeout(orientationTimer); controlPointers.clear(); video.pause();if(event.persisted)audio.suspend();else audio.dispose(); for (const url of downloads) URL.revokeObjectURL(url); downloads.clear(); });
 if ('serviceWorker' in navigator && window.isSecureContext) {
   navigator.serviceWorker.register('./sw.js').then(async registration => {
     await navigator.serviceWorker.ready;

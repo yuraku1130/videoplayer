@@ -54,6 +54,14 @@ export function createFullscreenController({document, player, video, standalone,
   video.addEventListener('webkitendfullscreen', nativeEnded);
   return {
     enter, exit,
+    replaceVideo(next){
+      video.removeEventListener('webkitbeginfullscreen',nativeBegan);
+      video.removeEventListener('webkitendfullscreen',nativeEnded);
+      if(native&&video.webkitDisplayingFullscreen){try{video.webkitExitFullscreen();}catch{}}
+      video=next;native=false;
+      video.addEventListener('webkitbeginfullscreen',nativeBegan);
+      video.addEventListener('webkitendfullscreen',nativeEnded);
+    },
     toggle: () => active || document.fullscreenElement === player || video.webkitDisplayingFullscreen ? exit() : enter(),
     get state() { return {active, automatic, native}; }
   };
