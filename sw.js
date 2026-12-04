@@ -1,5 +1,5 @@
-const CACHE = 'videoplayer-pwa-probe-v5';
-const SHELL = ['./','./index.html','./style.css','./app.js','./core.js','./fullscreen.js','./gestures.js','./speed-overlay.js','./controls.js','./audio-volume.js','./resume.js','./rate-control.js','./manifest.webmanifest','./icon.svg','./icon-180.png','./icon-192.png','./icon-512.png'];
+const CACHE = 'videoplayer-pwa-probe-v7';
+const SHELL = ['./','./index.html','./style.css','./app.js','./core.js','./fullscreen.js','./gestures.js','./speed-overlay.js','./controls.js','./resume.js','./rate-control.js','./last-video.js','./manifest.webmanifest','./icon.svg','./icon-180.png','./icon-192.png','./icon-512.png'];
 self.addEventListener('install', event => {
   // A new app cache must not be populated from stale HTTP-cached app files.
   const requests = SHELL.map(path => new Request(new URL(path,self.registration.scope),{cache:'reload'}));

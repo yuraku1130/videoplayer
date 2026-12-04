@@ -31,6 +31,8 @@
 
   <section id="stage" class="stage" aria-label="動画表示領域">
     <video id="video" playsinline webkit-playsinline preload="metadata" disablepictureinpicture disableremoteplayback></video>
+    <div id="brightnessShade" class="brightness-shade" aria-hidden="true"></div>
+    <button id="resumePlay" class="resume-play primary" aria-label="動画を再生" hidden><svg><use href="#i-play"/></svg>再生</button>
     <div id="empty" class="empty">
       <div class="empty-mark"><svg><use href="#i-play"/></svg></div>
       <h1>ローカル動画を、シンプルに。</h1>
@@ -46,12 +48,12 @@
         <input id="speedHudInput" class="speed-hud-input" type="range" min="0" max="1000" step="1" value="500" aria-label="再生速度" aria-valuetext="1倍">
       </div>
     </div>
-    <div id="volumeHud" class="speed-hud volume-hud" role="group" aria-label="動画内の音量" hidden>
-      <output id="volumeHudValue" for="volumeHudInput">100%</output>
+    <div id="brightnessHud" class="speed-hud brightness-hud" role="group" aria-label="映像の明るさ" hidden>
+      <output id="brightnessHudValue" for="brightnessHudInput">100%</output>
       <div class="speed-hud-track">
-        <div id="volumeHudFill" class="speed-hud-fill"></div>
-        <svg aria-hidden="true"><use href="#i-volume"/></svg>
-        <input id="volumeHudInput" class="speed-hud-input" type="range" min="0" max="100" step="1" value="100" aria-label="動画内の音量" aria-valuetext="100パーセント">
+        <div id="brightnessHudFill" class="speed-hud-fill"></div>
+        <svg aria-hidden="true"><use href="#i-brightness"/></svg>
+        <input id="brightnessHudInput" class="speed-hud-input" type="range" min="0" max="100" step="1" value="100" aria-label="映像の明るさ" aria-valuetext="100パーセント">
       </div>
     </div>
     <div id="seekHud" class="seek-hud" hidden>
@@ -62,6 +64,7 @@
 
   <footer class="panel">
     <div id="notice" class="notice" role="status" aria-live="polite">動画を選択してください</div>
+    <div id="restoreStatus" class="restore-status" role="status" aria-live="polite" hidden></div>
     <div class="seek-row">
       <input id="seek" type="range" min="0" max="1" step="0.01" value="0" aria-label="再生位置" disabled>
       <button id="time" class="time" aria-label="現在時間と総時間。タップで残り時間に切替">0:00 / 0:00</button>
@@ -76,10 +79,10 @@
         <button id="fullscreen" class="icon" aria-label="全画面" aria-pressed="false"><svg><use href="#i-full"/></svg></button>
       </div>
       <div class="adjustments">
-        <div id="volumeArea" class="adjust">
-          <button id="mute" class="icon" aria-label="ミュート"><svg><use id="volumeIcon" href="#i-volume"/></svg></button>
-          <input id="volume" type="range" min="0" max="100" step="5" value="100" aria-label="音量">
-          <span id="volumeValue" class="value">100%</span>
+        <div id="brightnessArea" class="adjust">
+          <button id="brightnessMenu" class="icon" aria-label="縦の明るさスライダーを表示"><svg><use href="#i-brightness"/></svg></button>
+          <input id="brightness" type="range" min="0" max="100" step="1" value="100" aria-label="映像の明るさ">
+          <button id="brightnessValue" class="value" aria-label="映像の明るさを100%に戻す">100%</button>
         </div>
         <div id="speedArea" class="adjust">
           <button id="speedMenu" class="icon" aria-label="縦の速度スライダーを表示"><svg><use href="#i-speed"/></svg></button>
@@ -103,8 +106,7 @@
   <symbol id="i-open" viewBox="0 0 24 24"><path d="M3 8V5h7l3 3h8v3M3 9h8l2 3h9l-3 8H3Z"/></symbol>
   <symbol id="i-back" viewBox="0 0 24 24"><path d="m11 5-8 7 8 7Zm10 0-8 7 8 7Z"/></symbol>
   <symbol id="i-forward" viewBox="0 0 24 24"><path d="m3 5 8 7-8 7Zm10 0 8 7-8 7Z"/></symbol>
-  <symbol id="i-volume" viewBox="0 0 24 24"><path d="M3 9h4l5-5v16l-5-5H3Zm13-2c4 3 4 7 0 10m3-13c6 5 6 11 0 16"/></symbol>
-  <symbol id="i-mute" viewBox="0 0 24 24"><path d="M3 9h4l5-5v16l-5-5H3Zm13-1 6 8m0-8-6 8"/></symbol>
+  <symbol id="i-brightness" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></symbol>
   <symbol id="i-speed" viewBox="0 0 24 24"><path d="M4 19a10 10 0 1 1 16 0ZM12 13l6-7M7 19h10"/></symbol>
   <symbol id="i-full" viewBox="0 0 24 24"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"/></symbol>
   <symbol id="i-camera" viewBox="0 0 24 24"><path d="M3 7h4l2-3h6l2 3h4v14H3Z"/><circle cx="12" cy="13" r="4"/></symbol>
