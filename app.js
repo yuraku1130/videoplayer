@@ -1,6 +1,7 @@
 import {clamp, time, times, wheelAccumulator, captureName} from './core.js';
 import {createFullscreenController, createLandscapeController} from './fullscreen.js';
 import {createSpeedSwipe} from './gestures.js';
+import {createSpeedOverlay, levelSpeed} from './speed-overlay.js';
 const $ = id => document.getElementById(id);
 const video = $('video');
 let mediaUrl = null, file = null, generation = 0, opening = null;
@@ -54,19 +55,33 @@ function scheduleOrientation() {
 window.screen.orientation?.addEventListener('change',scheduleOrientation);
 window.addEventListener('orientationchange',scheduleOrientation);
 window.addEventListener('resize',scheduleOrientation);
+const speedOverlay = createSpeedOverlay({render:({visible,rate,level}) => {
+  $('speedHud').hidden = !visible;
+  $('speedHud').classList.toggle('is-low',level < .18);
+  $('speedHudValue').textContent = `${Number(rate.toFixed(2))}×`;
+  $('speedHudFill').style.transform = `scaleY(${level})`;
+  $('speedHudInput').value = Math.round(level * 1000);
+  $('speedHudInput').setAttribute('aria-valuetext',`${Number(rate.toFixed(2))}倍`);
+}});
+function hideControlsForSpeed() {
+  clearTimeout(panelTimer);
+  $('player').classList.remove('controls-visible');
+}
 const swipe = createSpeedSwipe({
   getRate:() => video.playbackRate,
-  setRate:rate => { setSpeed(rate); message(`再生速度 ${Number(video.playbackRate.toFixed(2))}×`); },
-  onActive:showControls,
-  onEnd:showControls
+  setRate:setSpeed,
+  onActive:() => { hideControlsForSpeed(); speedOverlay.begin(video.playbackRate); },
+  onEnd:() => speedOverlay.end()
 });
 function cancelSwipe() {
   if (swipe.cancel()) suppressStageClickUntil = performance.now() + 700;
+  speedOverlay.hide();
 }
 function finishSwipe(event) {
   if (swipe.finish(event.pointerId)) suppressStageClickUntil = performance.now() + 700;
 }
 $('stage').addEventListener('pointerdown',event => {
+  if (event.target.closest('#speedHud')) return;
   if (!event.isPrimary) { cancelSwipe(); return; }
   const rect = $('stage').getBoundingClientRect();
   if (swipe.start({id:event.pointerId,x:event.clientX,y:event.clientY,left:rect.left,width:rect.width,pointerType:event.pointerType,primary:event.isPrimary},!!file && !$('play').disabled)) {
@@ -74,19 +89,34 @@ $('stage').addEventListener('pointerdown',event => {
   }
 });
 $('stage').addEventListener('pointermove',event => {
+  if (event.target.closest('#speedHud')) return;
   if (event.pointerType === 'mouse') showControls();
   if (swipe.move({id:event.pointerId,x:event.clientX,y:event.clientY})) { event.preventDefault(); event.stopPropagation(); }
 },{passive:false});
 $('stage').addEventListener('pointerup',finishSwipe);
 $('stage').addEventListener('pointercancel',cancelSwipe);
-$('stage').addEventListener('lostpointercapture',cancelSwipe);
+$('stage').addEventListener('lostpointercapture',() => { if (swipe.tracking) cancelSwipe(); });
+let hudPointer = null;
+$('speedHud').addEventListener('pointerdown',event => {
+  event.stopPropagation(); hudPointer = event.pointerId;
+  hideControlsForSpeed(); speedOverlay.begin(video.playbackRate);
+});
+$('speedHudInput').addEventListener('input',event => setSpeed(levelSpeed(Number(event.target.value) / 1000)));
+window.addEventListener('pointerup',event => {
+  if (hudPointer === event.pointerId) { hudPointer = null; speedOverlay.end(); }
+});
+window.addEventListener('pointercancel',event => {
+  if (hudPointer === event.pointerId) { hudPointer = null; speedOverlay.hide(); }
+});
+$('speedHudInput').addEventListener('keydown',event => { event.stopPropagation(); speedOverlay.begin(video.playbackRate); });
+$('speedHudInput').addEventListener('keyup',() => speedOverlay.end());
 document.addEventListener('pointerdown',event => {
   if (!event.isPrimary && event.pointerType === 'touch') cancelSwipe();
   if (event.target.closest('.panel,.topbar')) { controlPointers.add(event.pointerId); showControls(); }
 });
 window.addEventListener('pointerup',event => { if (controlPointers.delete(event.pointerId)) showControls(); });
 window.addEventListener('pointercancel',event => { controlPointers.delete(event.pointerId); });
-window.addEventListener('blur',() => { cancelSwipe(); controlPointers.clear(); });
+window.addEventListener('blur',() => { cancelSwipe(); hudPointer = null; controlPointers.clear(); });
 document.addEventListener('keydown',showControls);
 function message(text, error = false) { $('notice').textContent = text; $('notice').classList.toggle('error', error); }
 function syncTime() {
@@ -103,6 +133,7 @@ function syncPlay() {
 function syncSpeed() {
   $('speed').value = Math.min(video.playbackRate, 4);
   $('speedValue').textContent = `${Number(video.playbackRate.toFixed(2))}×`;
+  speedOverlay.update(video.playbackRate);
 }
 function setSpeed(value) {
   try {
@@ -168,6 +199,7 @@ new ResizeObserver(applyView).observe($('stage'));
 function releaseMedia({keepFullscreen = false} = {}) {
   generation++;
   cancelSwipe();
+  hudPointer = null;
   clearTimeout(orientationTimer);
   controlPointers.clear();
   if (!keepFullscreen) fullscreen.exit();
@@ -309,21 +341,10 @@ $('viewMenu').addEventListener('click', () => dialog('表示', body => {
   option(body,'全画面／解除',toggleFullscreen);
 }));
 function showSpeed() {
-  dialog('再生速度', body => {
-    const presets = document.createElement('div'); presets.className = 'presets';
-    for (const value of [.25,.5,.75,1,1.25,1.5,2,3,4]) {
-      const button = document.createElement('button'); button.textContent = `${value}×`;
-      button.classList.toggle('active',Math.abs(video.playbackRate-value)<.001);
-      button.addEventListener('click', () => { setSpeed(value); closeDialog(); }); presets.append(button);
-    }
-    body.append(presets);
-    const form = document.createElement('form'); form.className = 'field';
-    const input = document.createElement('input'); input.type = 'number'; input.min = '.1'; input.max = '10'; input.step = 'any'; input.inputMode = 'decimal'; input.required = true; input.value = video.playbackRate;
-    input.setAttribute('aria-label','再生速度（0.1〜10倍）');
-    const apply = document.createElement('button'); apply.className = 'primary'; apply.type = 'submit'; apply.textContent = '適用';
-    form.append(input,apply); form.addEventListener('submit', e => { e.preventDefault(); if (form.reportValidity()) { setSpeed(Number(input.value)); closeDialog(); } }); body.append(form);
-    paragraph(body,'0.1〜10倍。スライダーの範囲は0.1〜4倍です。端末によって利用できる速度や音声の範囲が異なります。','p');
-  });
+  if ($('dialog').open) $('dialog').close();
+  hideControlsForSpeed();
+  speedOverlay.begin(video.playbackRate);
+  speedOverlay.end();
 }
 $('speedMenu').addEventListener('click', showSpeed);
 function showInfo() { dialog('動画の情報', body => {
@@ -332,10 +353,11 @@ function showInfo() { dialog('動画の情報', body => {
   body.append(dl);
 }); }
 $('help').addEventListener('click', () => dialog('VideoPlayer', body => {
-  paragraph(body,'iPhoneのローカル動画プレーヤー・検証版 0.0.2');
+  paragraph(body,'iPhoneのローカル動画プレーヤー・検証版 0.0.3');
   paragraph(body,'「動画を開く」からファイルを選び、再生ボタンをタップします。音量と速度は下部で隣り合って操作できます。時刻をタップすると残り時間に切り替わります。');
   paragraph(body,'Safariの共有メニューから「ホーム画面に追加」するとアプリとして起動できます。初回はオンラインで開いてください。');
   paragraph(body,'動画を開いて横向きにすると自動で全画面になります。縦向きへ戻すと解除します。全画面では映像をタップすると固定の操作列が2秒間現れます。映像の右半分を上へスワイプすると速度が上がり、下へスワイプすると下がります。');
+  paragraph(body,'速度調整では右側に縦スライダーと倍率だけが重なって表示され、メニューや操作列は開きません。速度アイコンからも表示でき、縦スライダーを直接ドラッグできます。指を離すと約1秒で消えます。');
   paragraph(body,'ホーム画面から起動すると全画面でも独自のスワイプ操作を使えます。Safari標準の動画全画面ではiOSの操作が優先されます。');
   paragraph(body,'動画はアップロードせず、端末内で再生します。次回起動時はファイルを選び直してください。再生位置・設定の保存はまだありません。');
   paragraph(body,'再生形式・HDR表示・GPU処理はSafariに依存します。アプリから音量を変更できない端末では本体ボタンを使ってください。字幕の無効化は実機確認が必要です。');
@@ -388,7 +410,7 @@ document.addEventListener('keydown', e => {
 });
 document.addEventListener('dragover', e => e.preventDefault());
 document.addEventListener('drop', e => { e.preventDefault(); if (e.dataTransfer.files.length === 1) openFile(e.dataTransfer.files[0]); else message('一度に開ける動画は1本です。',true); });
-window.addEventListener('pagehide', () => { cancelSwipe(); clearTimeout(panelTimer); clearTimeout(orientationTimer); controlPointers.clear(); video.pause(); for (const url of downloads) URL.revokeObjectURL(url); downloads.clear(); });
+window.addEventListener('pagehide', () => { cancelSwipe(); hudPointer = null; clearTimeout(panelTimer); clearTimeout(orientationTimer); controlPointers.clear(); video.pause(); for (const url of downloads) URL.revokeObjectURL(url); downloads.clear(); });
 if ('serviceWorker' in navigator && window.isSecureContext) {
   navigator.serviceWorker.register('./sw.js').then(async registration => {
     await navigator.serviceWorker.ready;

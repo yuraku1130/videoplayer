@@ -38,6 +38,14 @@
       <button id="openEmpty" class="primary"><svg><use href="#i-open"/></svg>動画を開く</button>
       <span class="private-note">動画はこの端末内で再生されます</span>
     </div>
+    <div id="speedHud" class="speed-hud" role="group" aria-label="再生速度" hidden>
+      <output id="speedHudValue" for="speedHudInput">1×</output>
+      <div class="speed-hud-track">
+        <div id="speedHudFill" class="speed-hud-fill"></div>
+        <svg aria-hidden="true"><use href="#i-speed"/></svg>
+        <input id="speedHudInput" class="speed-hud-input" type="range" min="0" max="1000" step="1" value="500" aria-label="再生速度" aria-valuetext="1倍">
+      </div>
+    </div>
   </section>
 
   <footer class="panel">
@@ -62,7 +70,7 @@
           <span id="volumeValue" class="value">100%</span>
         </div>
         <div id="speedArea" class="adjust">
-          <button id="speedMenu" class="icon" aria-label="再生速度を選択"><svg><use href="#i-speed"/></svg></button>
+          <button id="speedMenu" class="icon" aria-label="縦の速度スライダーを表示"><svg><use href="#i-speed"/></svg></button>
           <input id="speed" type="range" min="0.1" max="4" step="0.1" value="1" aria-label="再生速度">
           <button id="speedValue" class="value" aria-label="再生速度を1倍に戻す">1×</button>
         </div>
