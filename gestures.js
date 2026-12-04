@@ -2,7 +2,7 @@ import {clamp} from './core.js';
 
 // One bounded touch operation. Up = +0.1 per 20 CSS px, down = -0.1.
 // Anchor to the initial rate/position so repeated move events never accumulate
-// rounding errors or change playback, position, brightness, or another video's rate.
+// rounding errors or change playback, position, or another video's rate.
 export function createSpeedSwipe({getRate, setRate, onActive = () => {}, onEnd = () => {}}) {
   let touch = null;
   function start({id, x, y, left, width, pointerType, primary = true}, ready) {
@@ -33,14 +33,14 @@ export function createSpeedSwipe({getRate, setRate, onActive = () => {}, onEnd =
   return {start,move,finish,cancel:() => finish(),get active(){return touch?.active || false;},get tracking(){return !!touch;}};
 }
 
-// Direction is locked once per touch: horizontal seek, left vertical brightness,
-// right vertical speed. Seek previews are committed once, only on release.
-export function createMediaGestures({getRate,setRate,getBrightness,setBrightness,getPosition,getDuration,onStart=()=>{},onSeekPreview=()=>{},onSeekCommit=()=>{},onEnd=()=>{}}){
+// Direction is locked once per touch: horizontal seek or right vertical speed.
+// Left vertical motion stays unassigned until release, even if the finger turns.
+export function createMediaGestures({getRate,setRate,getPosition,getDuration,onStart=()=>{},onSeekPreview=()=>{},onSeekCommit=()=>{},onEnd=()=>{}}){
   let touch=null;
   function start({id,x,y,left,width,height,pointerType,primary=true},ready){
     if(!ready||touch||!primary||!['touch','pen'].includes(pointerType)||width<=0||height<=0)return false;
     const duration=getDuration();
-    touch={id,x,y,width,height,right:x>=left+width/2,rate:getRate(),brightness:getBrightness(),position:getPosition(),duration:Number.isFinite(duration)?Math.max(0,duration):0,kind:null,moved:false,target:null,last:null};
+    touch={id,x,y,width,height,right:x>=left+width/2,rate:getRate(),position:getPosition(),duration:Number.isFinite(duration)?Math.max(0,duration):0,kind:null,moved:false,target:null,last:null};
     return true;
   }
   function move({id,x,y}){
@@ -49,10 +49,11 @@ export function createMediaGestures({getRate,setRate,getBrightness,setBrightness
     if(Math.max(Math.abs(dx),Math.abs(up))>=10)touch.moved=true;
     if(!touch.kind&&touch.moved){
       if(Math.abs(dx)>Math.abs(up)*1.25)touch.kind='seek';
-      else if(Math.abs(up)>Math.abs(dx)*1.25)touch.kind=touch.right?'speed':'brightness';
-      if(touch.kind)onStart(touch.kind);
+      else if(Math.abs(up)>Math.abs(dx)*1.25)touch.kind=touch.right?'speed':'ignored';
+      if(touch.kind&&touch.kind!=='ignored')onStart(touch.kind);
     }
     if(!touch.kind)return false;
+    if(touch.kind==='ignored')return true;
     if(touch.kind==='seek'){
       const span=clamp(touch.duration*.2,10,120);
       touch.target=clamp(touch.position+dx/touch.width*span,0,touch.duration);
@@ -60,9 +61,6 @@ export function createMediaGestures({getRate,setRate,getBrightness,setBrightness
     }else if(touch.kind==='speed'){
       const target=clamp(Math.round((touch.rate+Math.trunc(up/20)*.1)*100)/100,.1,10);
       if(target!==touch.last){touch.last=target;setRate(target);}
-    }else{
-      const target=clamp(touch.brightness+up/touch.height*100,0,100);
-      if(target!==touch.last){touch.last=target;setBrightness(target);}
     }
     return true;
   }
@@ -70,8 +68,8 @@ export function createMediaGestures({getRate,setRate,getBrightness,setBrightness
     if(!touch||(id!==undefined&&touch.id!==id))return false;
     const done=touch;touch=null;
     if(!cancelled&&done.kind==='seek'&&done.target!==null)onSeekCommit(done.target);
-    if(done.kind)onEnd(done.kind,{cancelled});
+    if(done.kind&&done.kind!=='ignored')onEnd(done.kind,{cancelled});
     return done.moved;
   }
-  return {start,move,finish,cancel:()=>finish(undefined,{cancelled:true}),get tracking(){return !!touch;},get active(){return !!touch?.kind;},get kind(){return touch?.kind;}};
+  return {start,move,finish,cancel:()=>finish(undefined,{cancelled:true}),get tracking(){return !!touch;},get active(){return !!touch?.kind&&touch.kind!=='ignored';},get kind(){return touch?.kind;}};
 }
