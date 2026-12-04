@@ -1,4 +1,6 @@
 import {clamp, time, times, wheelAccumulator, captureName} from './core.js';
+import {createFullscreenController, createLandscapeController} from './fullscreen.js';
+import {createSpeedSwipe} from './gestures.js';
 const $ = id => document.getElementById(id);
 const video = $('video');
 let mediaUrl = null, file = null, generation = 0, opening = null;
@@ -7,6 +9,85 @@ let captureGeneration = 0, captureAbort = null;
 let rotation = 0, flip = false, fit = 'contain';
 const downloads = new Set();
 const playbackButtons = ['play','back','forward','capture'];
+let panelTimer = null, orientationTimer = null, suppressStageClickUntil = 0;
+const controlPointers = new Set();
+const standalone = () => navigator.standalone === true || window.matchMedia('(display-mode: standalone), (display-mode: fullscreen)').matches;
+const fullscreen = createFullscreenController({
+  document, player:$('player'), video, standalone,
+  onChange: state => {
+    const entering = !expanded && state.active;
+    expanded = state.active;
+    $('player').classList.toggle('expanded',expanded);
+    $('fullscreen').setAttribute('aria-label',expanded ? '全画面を解除' : '全画面');
+    $('fullscreen').setAttribute('aria-pressed',String(expanded));
+    clearTimeout(panelTimer);
+    if (entering || !expanded) $('player').classList.remove('controls-visible');
+    if (expanded && $('dialog').open) showControls();
+  },
+  onFallback: () => message('画面内で全画面表示中。Safariのバーを隠し、右スワイプ操作を使うにはホーム画面から起動してください。')
+});
+function showControls() {
+  if (!expanded) return;
+  $('player').classList.add('controls-visible');
+  clearTimeout(panelTimer);
+  panelTimer = setTimeout(() => {
+    if (!expanded) return;
+    if ($('dialog').open || seeking || controlPointers.size || swipe.active) { showControls(); return; }
+    $('player').classList.remove('controls-visible');
+  },2000);
+}
+function landscape() {
+  const type = window.screen.orientation?.type;
+  if (type) return type.startsWith('landscape');
+  if (typeof window.orientation === 'number') return Math.abs(window.orientation) === 90;
+  return window.matchMedia('(orientation: landscape)').matches;
+}
+const updateLandscape = createLandscapeController({
+  isMobile:() => window.matchMedia('(any-pointer: coarse)').matches || navigator.maxTouchPoints > 0,
+  isReady:() => !!file && video.videoWidth > 0 && !$('play').disabled,
+  fullscreen
+});
+function scheduleOrientation() {
+  clearTimeout(orientationTimer);
+  orientationTimer = setTimeout(() => { cancelSwipe(); updateLandscape(landscape()); },150);
+}
+window.screen.orientation?.addEventListener('change',scheduleOrientation);
+window.addEventListener('orientationchange',scheduleOrientation);
+window.addEventListener('resize',scheduleOrientation);
+const swipe = createSpeedSwipe({
+  getRate:() => video.playbackRate,
+  setRate:rate => { setSpeed(rate); message(`再生速度 ${Number(video.playbackRate.toFixed(2))}×`); },
+  onActive:showControls,
+  onEnd:showControls
+});
+function cancelSwipe() {
+  if (swipe.cancel()) suppressStageClickUntil = performance.now() + 700;
+}
+function finishSwipe(event) {
+  if (swipe.finish(event.pointerId)) suppressStageClickUntil = performance.now() + 700;
+}
+$('stage').addEventListener('pointerdown',event => {
+  if (!event.isPrimary) { cancelSwipe(); return; }
+  const rect = $('stage').getBoundingClientRect();
+  if (swipe.start({id:event.pointerId,x:event.clientX,y:event.clientY,left:rect.left,width:rect.width,pointerType:event.pointerType,primary:event.isPrimary},!!file && !$('play').disabled)) {
+    $('stage').setPointerCapture(event.pointerId);
+  }
+});
+$('stage').addEventListener('pointermove',event => {
+  if (event.pointerType === 'mouse') showControls();
+  if (swipe.move({id:event.pointerId,x:event.clientX,y:event.clientY})) { event.preventDefault(); event.stopPropagation(); }
+},{passive:false});
+$('stage').addEventListener('pointerup',finishSwipe);
+$('stage').addEventListener('pointercancel',cancelSwipe);
+$('stage').addEventListener('lostpointercapture',cancelSwipe);
+document.addEventListener('pointerdown',event => {
+  if (!event.isPrimary && event.pointerType === 'touch') cancelSwipe();
+  if (event.target.closest('.panel,.topbar')) { controlPointers.add(event.pointerId); showControls(); }
+});
+window.addEventListener('pointerup',event => { if (controlPointers.delete(event.pointerId)) showControls(); });
+window.addEventListener('pointercancel',event => { controlPointers.delete(event.pointerId); });
+window.addEventListener('blur',() => { cancelSwipe(); controlPointers.clear(); });
+document.addEventListener('keydown',showControls);
 function message(text, error = false) { $('notice').textContent = text; $('notice').classList.toggle('error', error); }
 function syncTime() {
   const duration = Number.isFinite(video.duration) ? video.duration : 0;
@@ -84,8 +165,13 @@ function applyView() {
   video.style.height = `${sideways ? rect.width : rect.height}px`;
 }
 new ResizeObserver(applyView).observe($('stage'));
-function releaseMedia() {
+function releaseMedia({keepFullscreen = false} = {}) {
   generation++;
+  cancelSwipe();
+  clearTimeout(orientationTimer);
+  controlPointers.clear();
+  if (!keepFullscreen) fullscreen.exit();
+  else showControls();
   opening?.abort();
   captureGeneration++;
   captureAbort?.abort();
@@ -108,7 +194,7 @@ function releaseMedia() {
 }
 function openFile(selected) {
   if (!selected) return;
-  releaseMedia();
+  releaseMedia({keepFullscreen:true});
   resetView();
   file = selected;
   const epoch = generation;
@@ -127,6 +213,7 @@ function openFile(selected) {
     playbackButtons.forEach(id => $(id).disabled = false);
     syncTime(); applyView();
     message('再生ボタンをタップして開始してください。');
+    updateLandscape(landscape(),{force:true});
     play();
   });
   on('error', () => fail('この動画は再生できません。MP4（H.264/AAC）など別の動画を開いてください。'));
@@ -145,7 +232,14 @@ $('volume').addEventListener('input', e => setVolume(e.target.value));
 $('speed').addEventListener('input', e => setSpeed(e.target.value));
 $('speedValue').addEventListener('click', () => setSpeed(1));
 $('time').addEventListener('click', () => { remaining = !remaining; syncTime(); });
-$('stage').addEventListener('click', e => { if (e.target === video || e.target === $('stage')) togglePlay(); });
+$('stage').addEventListener('click', e => {
+  if (e.target !== video && e.target !== $('stage')) return;
+  if (e.detail !== 0 && performance.now() < suppressStageClickUntil) {
+    suppressStageClickUntil = 0; e.preventDefault(); e.stopPropagation(); return;
+  }
+  if (expanded) showControls();
+  else togglePlay();
+});
 ['timeupdate','durationchange'].forEach(type => video.addEventListener(type, syncTime));
 video.addEventListener('seeked', () => {
   if (file && !$('play').disabled) message(video.paused ? '一時停止中' : '再生中');
@@ -172,30 +266,20 @@ window.addEventListener('pointercancel', finishSeek);
 window.addEventListener('blur', finishSeek);
 function wheelArea(id, action) {
   const steps = wheelAccumulator();
-  $(id).addEventListener('wheel', e => { e.preventDefault(); e.stopPropagation(); const n = steps(e); if (n) action(n); }, {passive:false});
+  $(id).addEventListener('wheel', e => { e.preventDefault(); e.stopPropagation(); showControls(); const n = steps(e); if (n) action(n); }, {passive:false});
 }
 wheelArea('volumeArea', n => setVolume(video.volume * 100 + n * 5));
 wheelArea('speedArea', n => setSpeed(Math.round((video.playbackRate + n * .1) * 10) / 10));
 wheelArea('seek', n => seekRelative(n * 5));
-async function toggleFullscreen() {
-  if (document.fullscreenElement) { await document.exitFullscreen(); return; }
-  if (expanded) { expanded = false; $('player').classList.remove('expanded'); $('fullscreen').setAttribute('aria-label','画面を拡大'); return; }
-  if ($('player').requestFullscreen && document.fullscreenEnabled) {
-    try { await $('player').requestFullscreen(); return; } catch { /* Use the app layout below. */ }
-  }
-  expanded = true;
-  $('player').classList.add('expanded');
-  $('fullscreen').setAttribute('aria-label','拡大表示を解除');
-  message('拡大表示中。ブラウザーのバーを隠すにはホーム画面から起動してください。');
-}
+function toggleFullscreen() { return fullscreen.toggle(); }
 $('fullscreen').addEventListener('click', toggleFullscreen);
-document.addEventListener('fullscreenchange', () => $('fullscreen').setAttribute('aria-label',document.fullscreenElement ? '全画面を解除' : '画面を拡大'));
-function closeDialog() { $('dialog').close(); }
+function closeDialog() { $('dialog').close(); showControls(); }
 function dialog(title, build) {
   $('dialogTitle').textContent = title;
   $('dialogBody').replaceChildren();
   build($('dialogBody'));
   if (!$('dialog').open) $('dialog').showModal();
+  showControls();
 }
 function paragraph(parent, text, tag = 'p') { const p = document.createElement(tag); p.textContent = text; parent.append(p); return p; }
 function option(parent, text, action, disabled = false, active = false) {
@@ -222,7 +306,7 @@ $('viewMenu').addEventListener('click', () => dialog('表示', body => {
   option(body,'右に90度回転',() => { rotation = (rotation + 90) % 360; applyView(); });
   option(body,'左右反転',() => { flip = !flip; applyView(); },false,flip);
   option(body,'表示をリセット',resetView);
-  option(body,'画面を拡大／解除',toggleFullscreen);
+  option(body,'全画面／解除',toggleFullscreen);
 }));
 function showSpeed() {
   dialog('再生速度', body => {
@@ -248,9 +332,11 @@ function showInfo() { dialog('動画の情報', body => {
   body.append(dl);
 }); }
 $('help').addEventListener('click', () => dialog('VideoPlayer', body => {
-  paragraph(body,'iPhoneのローカル動画プレーヤー・段階0検証版');
+  paragraph(body,'iPhoneのローカル動画プレーヤー・検証版 0.0.2');
   paragraph(body,'「動画を開く」からファイルを選び、再生ボタンをタップします。音量と速度は下部で隣り合って操作できます。時刻をタップすると残り時間に切り替わります。');
   paragraph(body,'Safariの共有メニューから「ホーム画面に追加」するとアプリとして起動できます。初回はオンラインで開いてください。');
+  paragraph(body,'動画を開いて横向きにすると自動で全画面になります。縦向きへ戻すと解除します。全画面では映像をタップすると固定の操作列が2秒間現れます。映像の右半分を上へスワイプすると速度が上がり、下へスワイプすると下がります。');
+  paragraph(body,'ホーム画面から起動すると全画面でも独自のスワイプ操作を使えます。Safari標準の動画全画面ではiOSの操作が優先されます。');
   paragraph(body,'動画はアップロードせず、端末内で再生します。次回起動時はファイルを選び直してください。再生位置・設定の保存はまだありません。');
   paragraph(body,'再生形式・HDR表示・GPU処理はSafariに依存します。アプリから音量を変更できない端末では本体ボタンを使ってください。字幕の無効化は実機確認が必要です。');
   paragraph(body,`オフライン起動：${$('player').dataset.offline || '準備中'}。撮影は回転・反転前の元フレームをPNGで保存します。保存先や同名処理はiOSが決定します。`);
@@ -302,7 +388,7 @@ document.addEventListener('keydown', e => {
 });
 document.addEventListener('dragover', e => e.preventDefault());
 document.addEventListener('drop', e => { e.preventDefault(); if (e.dataTransfer.files.length === 1) openFile(e.dataTransfer.files[0]); else message('一度に開ける動画は1本です。',true); });
-window.addEventListener('pagehide', () => { video.pause(); for (const url of downloads) URL.revokeObjectURL(url); downloads.clear(); });
+window.addEventListener('pagehide', () => { cancelSwipe(); clearTimeout(panelTimer); clearTimeout(orientationTimer); controlPointers.clear(); video.pause(); for (const url of downloads) URL.revokeObjectURL(url); downloads.clear(); });
 if ('serviceWorker' in navigator && window.isSecureContext) {
   navigator.serviceWorker.register('./sw.js').then(async registration => {
     await navigator.serviceWorker.ready;

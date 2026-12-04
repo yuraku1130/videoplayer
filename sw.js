@@ -1,6 +1,10 @@
-const CACHE = 'videoplayer-pwa-probe-v1';
-const SHELL = ['./','./index.html','./style.css','./app.js','./core.js','./manifest.webmanifest','./icon.svg','./icon-180.png','./icon-192.png','./icon-512.png'];
-self.addEventListener('install', event => { event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(SHELL))); });
+const CACHE = 'videoplayer-pwa-probe-v2';
+const SHELL = ['./','./index.html','./style.css','./app.js','./core.js','./fullscreen.js','./gestures.js','./manifest.webmanifest','./icon.svg','./icon-180.png','./icon-192.png','./icon-512.png'];
+self.addEventListener('install', event => {
+  // A new app cache must not be populated from stale HTTP-cached app files.
+  const requests = SHELL.map(path => new Request(new URL(path,self.registration.scope),{cache:'reload'}));
+  event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(requests)));
+});
 // No forced activation while another tab is playing an older version.
 self.addEventListener('activate', event => {
   event.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(key => key.startsWith('videoplayer-pwa-probe-') && key !== CACHE).map(key => caches.delete(key)))).then(() => self.clients.claim()));
